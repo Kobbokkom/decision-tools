@@ -29,6 +29,7 @@ use rmcp::{
         },
     },
 };
+use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
 use crate::{
@@ -43,6 +44,9 @@ struct Args {
     /// Workflow registry. Not used by the local mode.
     #[arg(long, env = "DECISION_TOOLS_CONFIG")]
     config: Option<PathBuf>,
+    /// TOML file containing the model IDs, overriding the bundled defaults.
+    #[arg(long, env = "DECISION_TOOLS_MODELS_CONFIG")]
+    models_config: Option<PathBuf>,
     #[arg(
         long,
         env = "DECISION_TOOLS_DB",
@@ -52,28 +56,69 @@ struct Args {
     /// Use deterministic test answers without external requests.
     #[arg(long, env = "DECISION_TOOLS_DEMO")]
     demo: bool,
-    #[arg(
-        long,
-        env = "DECISION_TOOLS_MODEL",
-        default_value = "liquid/d1.2-ultra"
-    )]
-    model: String,
+    #[arg(long, env = "DECISION_TOOLS_MODEL")]
+    model: Option<String>,
     /// Model that rates source and drives the browser in the local mode.
-    #[arg(
-        long,
-        env = "DECISION_TOOLS_JEV_MODEL",
-        default_value = "typesafe/jev-1.14"
-    )]
-    jev_model: String,
+    #[arg(long, alias = "jev-model", env = "DECISION_TOOLS_JEV_MODEL")]
+    local_model: Option<String>,
     /// Model that writes field values when the browser may type.
-    #[arg(
-        long,
-        env = "DECISION_TOOLS_TEXT_MODEL",
-        default_value = "inception/mercury-2.5"
-    )]
-    text_model: String,
+    #[arg(long, env = "DECISION_TOOLS_TEXT_MODEL")]
+    text_model: Option<String>,
     #[command(subcommand)]
     mode: Mode,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Models {
+    decision: String,
+    local_decision: Option<String>,
+    box_model: String,
+    browser_text: String,
+}
+
+impl Models {
+    fn load(args: &Args) -> Result<Self> {
+        let override_toml = args
+            .models_config
+            .as_ref()
+            .map(|path| std::fs::read_to_string(path).context("read model config"))
+            .transpose()?;
+        let mut models: Self = toml::from_str(
+            override_toml
+                .as_deref()
+                .unwrap_or(include_str!("../models.toml")),
+        )
+        .context("parse model config")?;
+        if let Some(model) = &args.model {
+            models
+                .local_decision
+                .get_or_insert_with(|| models.decision.clone());
+            models.decision.clone_from(model);
+        }
+        if let Some(model) = &args.local_model {
+            models.local_decision = Some(model.clone());
+        }
+        if let Some(model) = &args.text_model {
+            models.browser_text.clone_from(model);
+        }
+        for (name, model) in [
+            ("decision", models.decision.as_str()),
+            ("local_decision", models.local_decision()),
+            ("box_model", models.box_model.as_str()),
+            ("browser_text", models.browser_text.as_str()),
+        ] {
+            ensure!(
+                !model.is_empty() && model.bytes().all(|byte| byte.is_ascii_graphic()),
+                "invalid model ID for {name}"
+            );
+        }
+        Ok(models)
+    }
+
+    fn local_decision(&self) -> &str {
+        self.local_decision.as_deref().unwrap_or(&self.decision)
+    }
 }
 
 #[derive(Subcommand)]
@@ -94,13 +139,19 @@ enum Mode {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    let models = Models::load(&args)?;
     if matches!(args.mode, Mode::Local) {
+        let local_model = models.local_decision().to_owned();
         let decision = if args.demo {
             Decision::Demo
         } else {
-            Decision::openrouter(args.model, secret("OPENROUTER_API_KEY")?)?
+            Decision::openrouter(
+                models.decision,
+                models.box_model,
+                secret("OPENROUTER_API_KEY")?,
+            )?
         };
-        Mcp::local(decision, &args.jev_model, args.text_model)
+        Mcp::local(decision, &local_model, models.browser_text)
             .serve(stdio())
             .await?
             .waiting()
@@ -114,7 +165,7 @@ async fn main() -> Result<()> {
     let backend = if args.demo {
         "demo".to_owned()
     } else {
-        format!("openrouter:{}", args.model)
+        format!("openrouter:{}", models.decision)
     };
     let registry = Registry::load(config, &backend)?;
     if matches!(args.mode, Mode::CheckConfig) {
@@ -125,7 +176,11 @@ async fn main() -> Result<()> {
     let decision = if args.demo {
         Decision::Demo
     } else {
-        Decision::openrouter(args.model, secret("OPENROUTER_API_KEY")?)?
+        Decision::openrouter(
+            models.decision,
+            models.box_model,
+            secret("OPENROUTER_API_KEY")?,
+        )?
     };
     let tool_decision = decision.clone();
     let http = match args.mode {
@@ -279,4 +334,58 @@ pub fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_models_from_toml_and_honors_explicit_overrides() -> Result<()> {
+        let mut args = Args {
+            config: None,
+            models_config: None,
+            db: PathBuf::new(),
+            demo: true,
+            model: None,
+            local_model: None,
+            text_model: None,
+            mode: Mode::Local,
+        };
+        let defaults = Models::load(&args)?;
+        assert_eq!(defaults.decision, "liquid/d1.2-ultra");
+        assert_eq!(defaults.local_decision(), defaults.decision);
+
+        args.model = Some("test/override-general".into());
+        let overridden = Models::load(&args)?;
+        assert_eq!(overridden.decision, "test/override-general");
+        assert_eq!(overridden.local_decision(), defaults.local_decision());
+        args.model = None;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("models.toml");
+        std::fs::write(
+            &path,
+            "decision = 'test/general'\nlocal_decision = 'test/local'\nbox_model = 'test/box'\nbrowser_text = 'test/text'\n",
+        )?;
+        args.models_config = Some(path);
+        let custom = Models::load(&args)?;
+        assert_eq!(custom.decision, "test/general");
+        assert_eq!(custom.local_decision(), "test/local");
+        assert_eq!(custom.box_model, "test/box");
+        assert_eq!(custom.browser_text, "test/text");
+
+        args.model = Some("test/override-general".into());
+        args.local_model = Some("test/override-local".into());
+        args.text_model = Some("test/override-text".into());
+        let overridden = Models::load(&args)?;
+        assert_eq!(overridden.decision, "test/override-general");
+        assert_eq!(overridden.local_decision(), "test/override-local");
+        assert_eq!(overridden.box_model, "test/box");
+        assert_eq!(overridden.browser_text, "test/override-text");
+
+        args.local_model = Some(" ".into());
+        assert!(Models::load(&args).is_err());
+        Ok(())
+    }
 }

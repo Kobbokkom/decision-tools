@@ -1,6 +1,6 @@
 FROM docker.io/library/rust:1.93.1-bookworm AS build
 WORKDIR /build
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock models.toml ./
 COPY src src
 COPY migrations migrations
 COPY assets/icon.png assets/icon.png

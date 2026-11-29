@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the published MCP tools through stdio and authenticated HTTP."""
+import base64
 import contextlib
 import json
 import os
@@ -48,7 +49,23 @@ def initialize(send, expected=TOOLS):
     assert {tool["name"] for tool in tools["tools"]} == expected, tools
 
 
+def box_decision(send):
+    sample = {
+        "evidence": "",
+        "questions": {"region": {"type": "box", "instructions": "Locate the sample."}},
+        "allow_provider": False,
+    }
+    assert "box questions require an image" in call(send, "decide", sample, error=True)["error"]
+    image = (ROOT / "tests/fixtures/box.png").read_bytes()
+    sample["image"] = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+    result = call(send, "decide", sample)
+    assert result["answers"]["region"] == {
+        "type": "box", "box": {"top": 0, "bottom": 1, "left": 0, "right": 1}, "confidence": 1,
+    }, result
+
+
 def examples(send):
+    box_decision(send)
     listing = call(send, "workflow_list")
     assert listing["backend"] == "demo", listing
     known = {workflow["name"] for workflow in listing["workflows"]}
@@ -127,6 +144,7 @@ def stdio(binary, config, database, predicate, local_mode=False):
 
 
 def local_tools(send, tree):
+    box_decision(send)
     found = call(send, "grep", {"question": "Where is the event sent?", "root": str(tree), "allow_provider": True})
     assert found["results"][0]["path"] == "src/events.rs", found
     assert "send_event" in found["results"][0]["excerpt"]

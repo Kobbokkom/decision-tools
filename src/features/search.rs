@@ -241,6 +241,7 @@ async fn rate(
         });
         let request = DecideRequest {
             evidence: Value::String(evidence.to_string()),
+            image: None,
             questions: ids
                 .iter()
                 .map(|id| {
@@ -469,7 +470,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_requires_provider_approval_before_reading_anything() {
-        let decision = Decision::openrouter("m".into(), "unused".into()).unwrap();
+        let decision = Decision::openrouter("m".into(), "box".into(), "unused".into()).unwrap();
         let error = search(
             &decision,
             SearchRequest {

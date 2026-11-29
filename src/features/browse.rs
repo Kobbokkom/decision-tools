@@ -63,7 +63,7 @@ pub struct BrowseRequest {
     pub allow_provider: bool,
 }
 
-/// `decision` already carries the Jev model; `text_model` writes field values when typing is allowed.
+/// 입력이 허용된 경우 `text_model`로 입력할 값을 작성한다.
 pub async fn browse(
     decision: &Decision,
     text_model: &str,
@@ -328,6 +328,7 @@ async fn choose(
     let answer = decision
         .decide_wide(DecideRequest {
             evidence: Value::String(evidence.to_string()),
+            image: None,
             questions,
             allow_provider: true,
         })
@@ -824,7 +825,7 @@ mod tests {
 
     #[tokio::test]
     async fn browse_validates_before_launching_a_browser() {
-        let decision = Decision::openrouter("m".into(), "unused".into()).unwrap();
+        let decision = Decision::openrouter("m".into(), "box".into(), "unused".into()).unwrap();
         let ask = |url: &str, allow: bool| BrowseRequest {
             url: url.into(),
             task: "t".into(),

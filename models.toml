@@ -1,0 +1,4 @@
+decision = "liquid/d1.2-ultra"
+# local_decision inherits decision unless set here.
+box_model = "typesafe/jev-1.14"
+browser_text = "inception/mercury-2.5"

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,6 +9,7 @@ use serde_json::{Value, json};
 const ENDPOINT: &str = "https://openrouter.ai/api/alpha/decisions";
 const CHAT_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
 const MAX_RESPONSE: usize = 128 * 1024;
+const MAX_IMAGE_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -22,6 +24,9 @@ pub enum Question {
     Score {
         instructions: String,
         criteria: Vec<String>,
+    },
+    Box {
+        instructions: String,
     },
 }
 
@@ -46,7 +51,7 @@ impl Question {
                 );
                 instructions
             }
-            Self::Noul { instructions } => instructions,
+            Self::Noul { instructions } | Self::Box { instructions } => instructions,
             Self::Score {
                 instructions,
                 criteria,
@@ -93,6 +98,22 @@ impl Question {
                     "invalid score answer"
                 );
             }
+            Self::Box { .. } => {
+                let coordinates = &answer["box"];
+                let fraction = |value: &Value| value.as_f64().filter(|n| (0.0..=1.0).contains(n));
+                ensure!(
+                    answer["type"] == "box"
+                        && (answer["confidence"].is_null()
+                            || fraction(&answer["confidence"]).is_some())
+                        && fraction(&coordinates["left"])
+                            .zip(fraction(&coordinates["right"]))
+                            .is_some_and(|(left, right)| left < right)
+                        && fraction(&coordinates["top"])
+                            .zip(fraction(&coordinates["bottom"]))
+                            .is_some_and(|(top, bottom)| top < bottom),
+                    "invalid box answer"
+                );
+            }
         }
         Ok(())
     }
@@ -104,6 +125,10 @@ impl Question {
             }
             Self::Noul { .. } => json!({"type":"noul", "noul":1.0, "confidence":1.0}),
             Self::Score { .. } => json!({"type":"score", "score":0.0, "confidence":1.0}),
+            Self::Box { .. } => json!({
+                "type":"box", "box":{"top":0.0,"bottom":1.0,"left":0.0,"right":1.0},
+                "confidence":1.0
+            }),
         }
     }
 }
@@ -112,13 +137,36 @@ fn valid_text(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= 4096
 }
 
+fn validate_image(url: &str) -> Result<()> {
+    let (header, data) = url.split_once(',').context("expected an image data URL")?;
+    let signature: &[u8] = match header {
+        "data:image/png;base64" => b"\x89PNG\r\n\x1a\n",
+        "data:image/jpeg;base64" => b"\xff\xd8\xff",
+        _ => bail!("image must be an inline base64 PNG or JPEG data URL"),
+    };
+    ensure!(
+        data.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4,
+        "image exceeds 512 KiB"
+    );
+    let bytes = STANDARD.decode(data).context("invalid image base64")?;
+    ensure!(bytes.len() <= MAX_IMAGE_BYTES, "image exceeds 512 KiB");
+    ensure!(
+        bytes.starts_with(signature),
+        "image does not match its MIME type"
+    );
+    Ok(())
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecideRequest {
-    /// Relevant text or JSON evidence. Do not include secrets.
+    /// Relevant text or JSON evidence. Use an empty string if the image is the only evidence. Do not include secrets.
     pub evidence: Value,
+    /// One inline base64 PNG or JPEG data URL, up to 512 KiB decoded. Required for box questions.
+    /// The default Box model (Jev 1.14) requires 256–1,568 pixels per side and at least 78,400 pixels total.
+    pub image: Option<String>,
     pub questions: BTreeMap<String, Question>,
-    /// Set only after confirming that OpenRouter may receive the evidence.
+    /// Set only after confirming that OpenRouter may receive the evidence and any image.
     pub allow_provider: bool,
 }
 
@@ -128,17 +176,23 @@ pub enum Decision {
     OpenRouter {
         client: reqwest::Client,
         model: String,
+        box_model: String,
         key: String,
     },
 }
 
 impl Decision {
-    pub fn openrouter(model: String, key: String) -> Result<Self> {
+    pub fn openrouter(model: String, box_model: String, key: String) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(25))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        Ok(Self::OpenRouter { client, model, key })
+        Ok(Self::OpenRouter {
+            client,
+            model,
+            box_model,
+            key,
+        })
     }
 
     pub async fn decide(&self, request: DecideRequest) -> Result<Value> {
@@ -150,13 +204,19 @@ impl Decision {
         self.decide_at(request, ENDPOINT, 256).await
     }
 
-    /// The same provider with another model, for tools that need the Jev models.
+    /// Use another decision model for the local tools.
     pub fn with_model(&self, model: &str) -> Self {
         match self {
             Self::Demo => Self::Demo,
-            Self::OpenRouter { client, key, .. } => Self::OpenRouter {
+            Self::OpenRouter {
+                client,
+                box_model,
+                key,
+                ..
+            } => Self::OpenRouter {
                 client: client.clone(),
                 model: model.to_owned(),
+                box_model: box_model.clone(),
                 key: key.clone(),
             },
         }
@@ -211,15 +271,26 @@ impl Decision {
         for question in request.questions.values() {
             question.validate_with(max_criteria)?;
         }
-        // A string state prevents JSON evidence from becoming provider-side image URLs.
-        let state = match request.evidence {
+        let has_box = request
+            .questions
+            .values()
+            .any(|question| matches!(question, Question::Box { .. }));
+        ensure!(
+            !has_box || request.image.is_some(),
+            "box questions require an image"
+        );
+        // 일반 JSON 증거는 문자열로 전달해 내부 URL이 이미지로 해석되지 않게 한다.
+        let evidence = match request.evidence {
             Value::String(text) => text,
             evidence => serde_json::to_string(&evidence)?,
         };
         ensure!(
-            !state.trim().is_empty() && state.len() <= 64 * 1024,
+            (request.image.is_some() || !evidence.trim().is_empty()) && evidence.len() <= 64 * 1024,
             "evidence must contain 1 to 65536 bytes"
         );
+        if let Some(url) = &request.image {
+            validate_image(url)?;
+        }
         if let Self::Demo = self {
             let answers: BTreeMap<_, _> = request
                 .questions
@@ -234,8 +305,25 @@ impl Decision {
             request.allow_provider,
             "OpenRouter evidence requires allow_provider"
         );
-        let Self::OpenRouter { client, model, key } = self else {
+        let Self::OpenRouter {
+            client,
+            model,
+            box_model,
+            key,
+        } = self
+        else {
             unreachable!()
+        };
+        let model = if has_box { box_model } else { model };
+        let state = if let Some(url) = request.image {
+            let mut parts = Vec::with_capacity(2);
+            if !evidence.trim().is_empty() {
+                parts.push(Value::String(evidence));
+            }
+            parts.push(json!({"type":"image_url", "image_url":{"url":url}}));
+            Value::Array(parts)
+        } else {
+            Value::String(evidence)
         };
         let mut response = client
             .post(endpoint)
@@ -284,6 +372,11 @@ impl Decision {
 mod tests {
     use super::*;
 
+    fn png_data_url() -> String {
+        let png = include_bytes!("../../tests/fixtures/box.png");
+        format!("data:image/png;base64,{}", STANDARD.encode(png))
+    }
+
     #[test]
     fn rejects_unsupported_provider_answers() {
         let question = Question::Noul {
@@ -320,14 +413,15 @@ mod tests {
 
     #[tokio::test]
     async fn unapproved_evidence_is_rejected_before_http() {
-        let result = Decision::openrouter("model".into(), "unused".into())
+        let result = Decision::openrouter("model".into(), "box-model".into(), "unused".into())
             .unwrap()
             .decide(DecideRequest {
                 evidence: json!("private"),
+                image: Some(png_data_url()),
                 questions: BTreeMap::from([(
                     "check".into(),
-                    Question::Noul {
-                        instructions: "Healthy?".into(),
+                    Question::Box {
+                        instructions: "Find the target.".into(),
                     },
                 )]),
                 allow_provider: false,
@@ -338,6 +432,46 @@ mod tests {
             "OpenRouter evidence requires allow_provider"
         );
     }
+
+    #[test]
+    fn rejects_invalid_images_and_boxes() {
+        assert!(validate_image(&png_data_url()).is_ok());
+        for invalid in [
+            "https://example.com/image.jpg",
+            "data:image/png;base64,%%%",
+            "data:image/png;base64,dGV4dA==",
+            "data:image/jpeg;base64,iVBORw0KGgo=",
+        ] {
+            assert!(validate_image(invalid).is_err(), "accepted {invalid}");
+        }
+        let mut oversized = vec![0; MAX_IMAGE_BYTES + 1];
+        oversized[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        assert!(
+            validate_image(&format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(oversized)
+            ))
+            .is_err()
+        );
+
+        let question = Question::Box {
+            instructions: "Find the target.".into(),
+        };
+        let valid = json!({"type":"box", "box":{"top":0.1,"bottom":0.8,"left":0.3,"right":0.7}, "confidence":0.9});
+        assert!(question.validate_answer(&valid).is_ok());
+        let mut inverted = valid.clone();
+        inverted["box"]["left"] = json!(0.8);
+        assert!(question.validate_answer(&inverted).is_err());
+        let mut out_of_bounds = valid.clone();
+        out_of_bounds["box"]["bottom"] = json!(1.1);
+        assert!(question.validate_answer(&out_of_bounds).is_err());
+        for confidence in [json!(1.1), json!("0.9")] {
+            let mut invalid_confidence = valid.clone();
+            invalid_confidence["confidence"] = confidence;
+            assert!(question.validate_answer(&invalid_confidence).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn openrouter_wire_contract_preserves_answer_and_cost() -> Result<()> {
         use axum::{Json, Router, http::HeaderMap, routing::post};
@@ -362,35 +496,105 @@ mod tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
-        let response = Decision::openrouter("liquid/d1.2-ultra".into(), "test-key".into())?
-            .decide_at(
-                DecideRequest {
-                    evidence: json!({"ready":true}),
-                    questions: BTreeMap::from([
-                        (
-                            "healthy".into(),
-                            Question::Noul {
-                                instructions: "Is the sample healthy?".into(),
-                            },
-                        ),
-                        (
-                            "declined".into(),
-                            Question::Noul {
-                                instructions: "Is the next item available?".into(),
-                            },
-                        ),
-                    ]),
-                    allow_provider: true,
-                },
-                &endpoint,
-                16,
-            )
-            .await;
+        let response = Decision::openrouter(
+            "liquid/d1.2-ultra".into(),
+            "box-model".into(),
+            "test-key".into(),
+        )?
+        .decide_at(
+            DecideRequest {
+                evidence: json!({"ready":true}),
+                image: None,
+                questions: BTreeMap::from([
+                    (
+                        "healthy".into(),
+                        Question::Noul {
+                            instructions: "Is the sample healthy?".into(),
+                        },
+                    ),
+                    (
+                        "declined".into(),
+                        Question::Noul {
+                            instructions: "Is the next item available?".into(),
+                        },
+                    ),
+                ]),
+                allow_provider: true,
+            },
+            &endpoint,
+            16,
+        )
+        .await;
         server.abort();
         let response = response?;
         assert_eq!(response["answers"]["healthy"]["noul"], 0.92);
         assert_eq!(response["answers"]["declined"], json!({"type":"refusal"}));
         assert_eq!(response["usage"]["cost"], 0.000001);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn box_routes_the_image_and_companion_questions_to_the_box_model() -> Result<()> {
+        use axum::{Json, Router, routing::post};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}/decisions", listener.local_addr()?);
+        let app = Router::new().route("/decisions", post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["model"], "custom/box");
+            assert_eq!(body["state"], json!(["Sample image", {"type":"image_url","image_url":{"url":png_data_url()}}]));
+            assert_eq!(body["questions"]["target"], json!({"type":"box","instructions":"Find the target."}));
+            assert_eq!(body["questions"]["present"]["type"], "noul");
+            Json(json!({"model":"custom/box", "answers":{
+                "target":{"type":"box","box":{"top":0.1,"bottom":0.8,"left":0.3,"right":0.7},"confidence":null},
+                "secondary":{"type":"box","box":{"top":0.1,"bottom":0.8,"left":0.3,"right":0.7}},
+                "present":{"type":"noul","noul":0.95}
+            }}))
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let response = Decision::openrouter(
+            "custom/decision".into(),
+            "custom/box".into(),
+            "test-key".into(),
+        )?
+        .decide_at(
+            DecideRequest {
+                evidence: json!("Sample image"),
+                image: Some(png_data_url()),
+                questions: BTreeMap::from([
+                    (
+                        "target".into(),
+                        Question::Box {
+                            instructions: "Find the target.".into(),
+                        },
+                    ),
+                    (
+                        "secondary".into(),
+                        Question::Box {
+                            instructions: "Find the secondary target.".into(),
+                        },
+                    ),
+                    (
+                        "present".into(),
+                        Question::Noul {
+                            instructions: "Is the target present?".into(),
+                        },
+                    ),
+                ]),
+                allow_provider: true,
+            },
+            &endpoint,
+            16,
+        )
+        .await;
+        server.abort();
+        let response = response?;
+        assert_eq!(response["answers"]["target"]["box"]["right"], 0.7);
+        assert_eq!(
+            response["answers"]["target"].get("confidence"),
+            Some(&Value::Null)
+        );
+        assert_eq!(response["answers"]["secondary"].get("confidence"), None);
+        assert_eq!(response["answers"]["present"]["noul"], 0.95);
         Ok(())
     }
 }

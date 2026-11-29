@@ -231,6 +231,7 @@ impl Engine {
                 let answer = self
                     .decide(DecideRequest {
                         evidence: evidence.clone(),
+                        image: None,
                         questions: BTreeMap::from([("route".to_owned(), question.clone())]),
                         allow_provider,
                     })
@@ -249,6 +250,9 @@ impl Engine {
                         } else {
                             "no"
                         }
+                    }
+                    Question::Box { .. } => {
+                        anyhow::bail!("box questions are only supported by decide")
                     }
                     Question::Score { .. } => {
                         let threshold = min_score.context("missing score threshold")?;
@@ -283,7 +287,11 @@ mod tests {
     async fn openrouter_workflow_requires_manual_run_approval() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let registry = Registry::load(Path::new("examples/workflows.toml"), "liquid/d1.2-ultra")?;
-        let backend = Decision::openrouter("liquid/d1.2-ultra".into(), "unused-test-key".into())?;
+        let backend = Decision::openrouter(
+            "liquid/d1.2-ultra".into(),
+            "box".into(),
+            "unused-test-key".into(),
+        )?;
         let engine = Engine::open(registry, &directory.path().join("state.db"), backend).await?;
         let input = Map::from_iter([
             ("paths".into(), json!(["README.md"])),

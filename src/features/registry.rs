@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -231,6 +231,9 @@ impl Workflow {
                                 "step {id} has an invalid min_score"
                             );
                             BTreeSet::from(["at_or_above", "below"])
+                        }
+                        Question::Box { .. } => {
+                            bail!("step {id}: box questions are only supported by decide")
                         }
                     };
                     ensure!(

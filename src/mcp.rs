@@ -24,8 +24,7 @@ pub struct Mcp {
     /// Workflow modes carry an engine; local mode has none and serves decide, grep and browse.
     engine: Option<Engine>,
     decision: Decision,
-    /// The Jev-model provider for search and browsing, and the model that writes field text.
-    jev: Decision,
+    local_decision: Decision,
     text_model: String,
     tool_router: ToolRouter<Self>,
 }
@@ -37,7 +36,7 @@ impl Mcp {
         tool_router.remove_route("browse");
         Self {
             engine: Some(engine),
-            jev: decision.clone(),
+            local_decision: decision.clone(),
             decision,
             text_model: String::new(),
             tool_router,
@@ -52,7 +51,7 @@ impl Mcp {
     }
 
     /// Tools that need this machine: its files, its browser and its localhost.
-    pub fn local(decision: Decision, jev_model: &str, text_model: String) -> Self {
+    pub fn local(decision: Decision, local_model: &str, text_model: String) -> Self {
         let mut tool_router = Self::tool_router();
         for name in [
             "workflow_list",
@@ -64,7 +63,7 @@ impl Mcp {
         }
         Self {
             engine: None,
-            jev: decision.with_model(jev_model),
+            local_decision: decision.with_model(local_model),
             decision,
             text_model,
             tool_router,
@@ -95,7 +94,7 @@ struct RunId {
 #[tool_router]
 impl Mcp {
     #[tool(
-        description = "Classify or score evidence against explicit criteria. Confirm that OpenRouter may receive the evidence before setting allow_provider."
+        description = "Classify or score evidence against explicit criteria, or locate a target in an image with a box question. Confirm that OpenRouter may receive the evidence and any image before setting allow_provider."
     )]
     async fn decide(&self, Parameters(args): Parameters<DecideRequest>) -> CallToolResult {
         reply(match &self.engine {
@@ -109,7 +108,7 @@ impl Mcp {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn grep(&self, Parameters(args): Parameters<SearchRequest>) -> CallToolResult {
-        reply(search::search(&self.jev, args).await)
+        reply(search::search(&self.local_decision, args).await)
     }
 
     #[tool(
@@ -117,7 +116,7 @@ impl Mcp {
         annotations(open_world_hint = true)
     )]
     async fn browse(&self, Parameters(args): Parameters<BrowseRequest>) -> CallToolResult {
-        reply(browse::browse(&self.jev, &self.text_model, args).await)
+        reply(browse::browse(&self.local_decision, &self.text_model, args).await)
     }
 
     #[tool(

@@ -32,7 +32,7 @@ The deployment example takes a captured HTTP response as a fixture. An operator 
 
 | MCP tool | Purpose |
 | --- | --- |
-| `decide` | Judge evidence against named choice, yes/no, or score questions. |
+| `decide` | Judge evidence with choice, yes/no, or score questions, or locate a target in an image with Box. |
 | `workflow_list` | Discover the backend, workflow inputs, OpenRouter approval requirements, UTC schedules, and the latest scheduled run IDs. |
 | `workflow_start` | Accept validated input and return a run ID. Set `allow_provider` only after approving evidence for a workflow that requires it. |
 | `workflow_get` | Read one run's status, completed steps, and usage. |
@@ -47,9 +47,17 @@ The deployment example takes a captured HTTP response as a fixture. An operator 
 | `grep` | Find where a described behavior is implemented. The provider rates file previews, then line windows of the best files. Returns ranked paths, line ranges and excerpts. Key files, credential stores, lockfiles, hidden and ignored paths are never read. |
 | `browse` | Check or operate a page in a private headless Chrome with a throwaway profile. Each step reads a numbered element table and asks for one operation and one target in a single request. Typing needs `allow_typing`. Set `DECISION_TOOLS_CHROME` when Chrome is not in a standard place. |
 
-Both tools send data to OpenRouter only when the call sets `allow_provider`. They use `DECISION_TOOLS_JEV_MODEL` (default `typesafe/jev-1.14`). `browse` writes field values with `DECISION_TOOLS_TEXT_MODEL`. Register the client command as `decision-tools local` with `OPENROUTER_API_KEY_FILE` set.
+Both tools send data to OpenRouter only when the call sets `allow_provider`. Register the client command as `decision-tools local` with `OPENROUTER_API_KEY_FILE` set.
 
-For live decisions, grant the process an `OPENROUTER_API_KEY_FILE` or `OPENROUTER_API_KEY` and remove `--demo`. The default model is `liquid/d1.2-ultra`. Override it through `DECISION_TOOLS_MODEL`. A direct call accepts `evidence`, a `questions` map, and `allow_provider` after confirming where evidence can be sent. The answer preserves provider usage and identifies any refused questions by type.
+## Models and image decisions
+
+For live decisions, give the process `OPENROUTER_API_KEY_FILE` or `OPENROUTER_API_KEY` and remove `--demo`. Copy [models.toml](models.toml), edit the model IDs and pass `--models-config /absolute/path/models.toml` before the subcommand, or set `DECISION_TOOLS_MODELS_CONFIG`. The bundled defaults use `liquid/d1.2-ultra` for Choice, Noul and Score in `decide`, workflow decisions, `grep`, and `browse`. `local_decision` inherits `decision` from TOML unless you set it. `browser_text` controls the model that writes browser field values.
+
+Existing overrides take precedence for their own role. `--model` or `DECISION_TOOLS_MODEL` overrides the general and workflow model. `--local-model` (also `--jev-model`) or `DECISION_TOOLS_JEV_MODEL` overrides `grep` and `browse`. `--text-model` or `DECISION_TOOLS_TEXT_MODEL` overrides browser field text.
+
+For a Box question, pass one PNG or JPEG in `image` as a base64 data URL (up to 512 KiB decoded), and set `evidence` to text, JSON, or an empty string. Set `allow_provider` after approving both the evidence and image. The entire request uses `box_model`, which defaults to `typesafe/jev-1.14` for OpenRouter Box support. For that model, resize each side to 256–1,568 pixels and keep at least 78,400 pixels in total. See the [OpenRouter image limits](https://openrouter.ai/docs/guides/community/multimodal-decisions#limits).
+
+The answer includes `top`, `bottom`, `left`, and `right` as fractions measured from the top-left corner, plus `confidence` when the model provides it. Jev can return a box even for an absent target. Ask a companion `noul` question to check whether the target is present. Box is available through `decide`.
 
 ## Register your own scripts
 

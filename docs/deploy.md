@@ -25,6 +25,8 @@ Environment=OPENROUTER_API_KEY_FILE=/run/secrets/decision-tools-openrouter
 
 For a demo deployment use `Environment=DECISION_TOOLS_DEMO=true` in place of those two entries. For a custom registry and scripts, mount an operator-owned directory read-only with `:ro,Z` and set `DECISION_TOOLS_CONFIG` to the mounted registry path.
 
+To override models in the shared service, mount an edited copy of `models.toml` read-only and set `DECISION_TOOLS_MODELS_CONFIG` to its path inside the container. Restart the service to apply it.
+
 ```sh
 systemctl --user daemon-reload
 systemctl --user start decision-tools.service
