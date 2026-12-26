@@ -482,11 +482,13 @@ struct Cdp {
 async fn launch() -> Result<(Chrome, Cdp)> {
     let dir = std::env::temp_dir().join(format!("decision-tools-chrome-{}", uuid::Uuid::new_v4()));
     {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        let builder = &mut std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
     }
     let child = Command::new(chrome_binary()?)
         .args([
@@ -562,6 +564,15 @@ async fn launch() -> Result<(Chrome, Cdp)> {
 fn chrome_binary() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("DECISION_TOOLS_CHROME") {
         return Ok(path.into());
+    }
+    #[cfg(windows)]
+    for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(base) = std::env::var_os(root) {
+            let chrome = PathBuf::from(base).join("Google/Chrome/Application/chrome.exe");
+            if chrome.is_file() {
+                return Ok(chrome);
+            }
+        }
     }
     for fixed in [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",

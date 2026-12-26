@@ -33,6 +33,7 @@ pub struct Registry {
 pub struct Script {
     pub program: PathBuf,
     #[serde(default)]
+    #[cfg_attr(windows, allow(dead_code))] // Only Unix runs scripts.
     pub args: Vec<String>,
     pub timeout_secs: u64,
 }

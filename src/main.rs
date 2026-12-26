@@ -3,9 +3,8 @@ mod mcp;
 mod orchestration;
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     net::SocketAddr,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -139,6 +138,11 @@ enum Mode {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(windows)]
+    ensure!(
+        matches!(args.mode, Mode::Local | Mode::CheckConfig),
+        "Windows supports local and check-config modes only"
+    );
     let models = Models::load(&args)?;
     if matches!(args.mode, Mode::Local) {
         let local_model = models.local_decision().to_owned();
@@ -296,7 +300,14 @@ fn secret(name: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+#[cfg(windows)]
+fn lock_database(_: &Path) -> Result<File> {
+    anyhow::bail!("Windows supports local and check-config modes only")
+}
+
+#[cfg(unix)]
 fn lock_database(path: &Path) -> Result<File> {
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -319,6 +330,12 @@ fn lock_database(path: &Path) -> Result<File> {
     Ok(lease)
 }
 
+#[cfg(windows)]
+async fn shutdown() -> Result<()> {
+    Ok(tokio::signal::ctrl_c().await?)
+}
+
+#[cfg(unix)]
 async fn shutdown() -> Result<()> {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {

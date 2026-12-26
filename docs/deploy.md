@@ -7,8 +7,8 @@ Use a Fedora account with rootless Podman, user systemd and lingering enabled. P
 From a verified release checkout, build and record the local image ID.
 
 ```sh
-podman build --tag localhost/decision-tools:0.1.0 .
-image_id="$(podman image inspect --format '{{.Id}}' localhost/decision-tools:0.1.0)"
+podman build --tag localhost/decision-tools:0.2.0 .
+image_id="$(podman image inspect --format '{{.Id}}' localhost/decision-tools:0.2.0)"
 install -d -m 700 ~/.config/containers/systemd
 sed "s|@IMAGE_ID@|${image_id}|" deploy/decision-tools.container \
   > ~/.config/containers/systemd/decision-tools.container

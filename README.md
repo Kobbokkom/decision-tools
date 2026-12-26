@@ -6,7 +6,7 @@ A self-hosted Rust MCP server for typed judgments and workflows built from regis
 
 ## Try it locally
 
-Requires Rust 1.93+ on macOS or Linux and Python 3 for the example scripts. Clone the repo and build it with `cargo build --locked --release`.
+Build with Rust 1.93+ using `cargo build --locked --release`. On Windows, run `target\release\decision-tools.exe local` for the local MCP tools or use `check-config` to validate a registry. The workflow modes below require macOS or Linux and Python 3 for the example scripts.
 
 Register a stdio MCP server named `decision-tools` in your client. Use the absolute paths for your checkout and a state directory that already exists.
 

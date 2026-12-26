@@ -84,9 +84,9 @@ pub async fn search(decision: &Decision, request: SearchRequest) -> Result<Value
     let root = PathBuf::from(&request.root);
     ensure!(root.is_absolute(), "root must be an absolute path");
     let root = root.canonicalize().context("root is not readable")?;
-    let home = std::env::var_os("HOME").and_then(|home| PathBuf::from(home).canonicalize().ok());
+    let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
     ensure!(
-        root.is_dir() && root.components().count() > 2 && home.as_ref() != Some(&root),
+        root.is_dir() && root.ancestors().nth(2).is_some() && home.as_ref() != Some(&root),
         "root must be a project directory, not the filesystem root, a top-level folder or the home folder"
     );
     let max_results = request.max_results.unwrap_or(8).clamp(1, 20);
@@ -372,6 +372,8 @@ fn collect(root: &Path) -> Result<(Vec<Source>, Skipped)> {
                 .strip_prefix(root)?
                 .to_string_lossy()
                 .into_owned();
+            #[cfg(windows)]
+            let path = path.replace('\\', "/");
             files.push(Source {
                 path,
                 lines: text.lines().map(str::to_owned).collect(),
@@ -488,8 +490,10 @@ mod tests {
 
     #[tokio::test]
     async fn broad_roots_are_refused() {
-        let home = std::env::var("HOME").unwrap();
-        for root in ["/", "/usr", home.as_str()] {
+        let home = std::env::home_dir().unwrap();
+        let mut ancestors = home.ancestors().collect::<Vec<_>>();
+        for path in [ancestors.pop().unwrap(), ancestors.pop().unwrap(), &home] {
+            let root = path.to_str().unwrap();
             let error = search(
                 &Decision::Demo,
                 SearchRequest {

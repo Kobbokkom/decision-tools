@@ -1,6 +1,7 @@
 *
 !Cargo.toml
 !Cargo.lock
+!models.toml
 !src/
 !src/**
 !migrations/
