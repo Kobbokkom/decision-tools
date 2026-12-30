@@ -163,7 +163,7 @@ pub struct DecideRequest {
     /// Relevant text or JSON evidence. Use an empty string if the image is the only evidence. Do not include secrets.
     pub evidence: Value,
     /// One inline base64 PNG or JPEG data URL, up to 512 KiB decoded. Required for box questions.
-    /// The default Box model (Jev 1.14) requires 256–1,568 pixels per side and at least 78,400 pixels total.
+    /// The default Box model (Jev) requires 256–1,568 pixels per side and at least 78,400 pixels total.
     pub image: Option<String>,
     pub questions: BTreeMap<String, Question>,
     /// Set only after confirming that OpenRouter may receive the evidence and any image.
@@ -244,7 +244,7 @@ impl Decision {
             .context("OpenRouter chat request failed")?;
         ensure!(
             response.status().is_success(),
-            "OpenRouter chat returned HTTP {}",
+            "OpenRouter chat returned HTTP {} for model {model}",
             response.status().as_u16()
         );
         let body: Value = response
@@ -333,7 +333,10 @@ impl Decision {
             .await
             .context("OpenRouter request failed")?;
         if !response.status().is_success() {
-            bail!("OpenRouter returned HTTP {}", response.status().as_u16());
+            bail!(
+                "OpenRouter returned HTTP {} for model {model}",
+                response.status().as_u16()
+            );
         }
         let mut body = Vec::new();
         while let Some(chunk) = response

@@ -1,4 +1,5 @@
-decision = "liquid/d1.2-ultra"
+# OpenRouter retires versioned IDs and then answers 404. "~vendor/family-latest" follows the newest version.
+decision = "~liquid/d1-ultra-latest"
 # local_decision inherits decision unless set here.
-box_model = "typesafe/jev-1.14"
-browser_text = "inception/mercury-2.5"
+box_model = "~typesafe/jev-latest"
+browser_text = "~openai/gpt-luna-latest"

@@ -370,7 +370,16 @@ mod tests {
             mode: Mode::Local,
         };
         let defaults = Models::load(&args)?;
-        assert_eq!(defaults.decision, "liquid/d1.2-ultra");
+        for model in [
+            &defaults.decision,
+            &defaults.box_model,
+            &defaults.browser_text,
+        ] {
+            assert!(
+                model.starts_with('~') && model.ends_with("-latest"),
+                "{model} is a version that OpenRouter can retire"
+            );
+        }
         assert_eq!(defaults.local_decision(), defaults.decision);
 
         args.model = Some("test/override-general".into());
